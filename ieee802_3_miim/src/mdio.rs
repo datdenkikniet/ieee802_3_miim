@@ -30,23 +30,78 @@ impl PhyAddress {
 
 /// A trait used for implementing access to the Media Indepedent
 /// Interface of an IEEE 802.3 compatible PHY over MDIO.
+///
+/// An MDIO transaction can fail, for example when the MAC's
+/// management interface does not finish a transaction in time.
+/// Implementations report such a failure through [`Mdio::Error`]
+/// rather than returning made-up register contents.
+///
+/// An implementation that cannot fail can use
+/// [`core::convert::Infallible`] as its error type. Callers can then
+/// destructure the result without a panic path:
+///
+/// ```
+/// # use core::convert::Infallible;
+/// # use ieee802_3_miim::{mdio::{Mdio, PhyAddress}, RegisterAddress};
+/// struct Registers([u16; 32]);
+///
+/// impl Mdio for Registers {
+///     type Error = Infallible;
+///
+///     fn read(&mut self, _phy: PhyAddress, reg: RegisterAddress) -> Result<u16, Infallible> {
+///         Ok(self.0[reg.get() as usize])
+///     }
+///
+///     fn write(
+///         &mut self,
+///         _phy: PhyAddress,
+///         reg: RegisterAddress,
+///         data: u16,
+///     ) -> Result<(), Infallible> {
+///         self.0[reg.get() as usize] = data;
+///         Ok(())
+///     }
+/// }
+///
+/// let mut bus = Registers([0; 32]);
+/// let phy = PhyAddress::new(0).unwrap();
+/// let reg = RegisterAddress::new(1).unwrap();
+/// let Ok(()) = bus.write(phy, reg, 0x7809);
+/// let Ok(value) = bus.read(phy, reg);
+/// assert_eq!(value, 0x7809);
+/// ```
 pub trait Mdio {
+    /// The error returned when an MDIO transaction fails.
+    type Error: core::fmt::Debug;
+
     /// Read MIIM register `reg` from phy `phy` over MDIO.
-    fn read(&mut self, phy: PhyAddress, reg: RegisterAddress) -> u16;
+    fn read(&mut self, phy: PhyAddress, reg: RegisterAddress) -> Result<u16, Self::Error>;
 
     /// Write `data` to MIIM register `reg` on phy `phy` over MDIO.
-    fn write(&mut self, phy: PhyAddress, reg: RegisterAddress, data: u16);
+    fn write(
+        &mut self,
+        phy: PhyAddress,
+        reg: RegisterAddress,
+        data: u16,
+    ) -> Result<(), Self::Error>;
 }
 
 impl<T> Mdio for &mut T
 where
     T: Mdio,
 {
-    fn read(&mut self, phy: PhyAddress, reg: RegisterAddress) -> u16 {
+    type Error = T::Error;
+
+    fn read(&mut self, phy: PhyAddress, reg: RegisterAddress) -> Result<u16, Self::Error> {
         <T as Mdio>::read(self, phy, reg)
     }
 
-    fn write(&mut self, phy: PhyAddress, reg: RegisterAddress, data: u16) {
+    fn write(
+        &mut self,
+        phy: PhyAddress,
+        reg: RegisterAddress,
+        data: u16,
+    ) -> Result<(), Self::Error> {
         <T as Mdio>::write(self, phy, reg, data)
     }
 }
@@ -77,12 +132,14 @@ impl<M: Mdio> MdioPhy<M> {
 }
 
 impl<M: Mdio> Miim for MdioPhy<M> {
-    fn read_raw(&mut self, address: RegisterAddress) -> u16 {
+    type Error = M::Error;
+
+    fn read_raw(&mut self, address: RegisterAddress) -> Result<u16, Self::Error> {
         let addr = self.address;
         self.mdio.read(addr, address)
     }
 
-    fn write_raw(&mut self, address: RegisterAddress, value: u16) {
+    fn write_raw(&mut self, address: RegisterAddress, value: u16) -> Result<(), Self::Error> {
         let addr = self.address;
         self.mdio.write(addr, address, value)
     }

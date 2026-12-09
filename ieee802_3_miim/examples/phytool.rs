@@ -73,7 +73,7 @@ mod ioctl_mdio {
     }
 
     impl IoctlMdio {
-        fn op(&mut self, ioctl_req: u64, address: u16, if_write: u16) -> u16 {
+        fn op(&mut self, ioctl_req: u64, address: u16, if_write: u16) -> Result<u16, Errno> {
             let mut req = ifreq {
                 ifr_name: self.ifr_name,
                 ifr_ifru: unsafe { std::mem::zeroed() },
@@ -94,23 +94,23 @@ mod ioctl_mdio {
             let ioctl = unsafe { ioctl(self.fd, ioctl_req, &mut req) };
 
             if ioctl < 0 {
-                panic!("IOCTL failed: {}", Errno::last());
+                return Err(Errno::last());
             }
 
             let data_out: &mut MiiIoctlData = unsafe { core::mem::transmute(&mut req.ifr_ifru) };
 
-            data_out.val_out
+            Ok(data_out.val_out)
         }
 
-        fn read_raw(&mut self, address: RegisterAddress) -> u16 {
+        fn read_raw(&mut self, address: RegisterAddress) -> Result<u16, Errno> {
             self.op(SIOCGMIIREG, address.get() as _, 0)
         }
 
-        fn write_raw(&mut self, address: RegisterAddress, value: u16) {
-            self.op(SIOCSMIIREG, address.get() as _, value);
+        fn write_raw(&mut self, address: RegisterAddress, value: u16) -> Result<(), Errno> {
+            self.op(SIOCSMIIREG, address.get() as _, value).map(|_| ())
         }
 
-        fn mmd_read(&mut self, device_address: u5, reg_address: u16) -> u16 {
+        fn mmd_read(&mut self, device_address: u5, reg_address: u16) -> Result<u16, Errno> {
             // linux supports detection of MMD support through special PHY address,
             // PHY_ADDRESS = 0x8000 | (phy_address << 5) | dev_addr
             self.phy_address <<= 5;
@@ -125,65 +125,86 @@ mod ioctl_mdio {
             result
         }
 
-        fn mmd_write(&mut self, device_address: u5, reg_address: u16, reg_value: u16) {
+        fn mmd_write(
+            &mut self,
+            device_address: u5,
+            reg_address: u16,
+            reg_value: u16,
+        ) -> Result<(), Errno> {
             // linux supports detection of MMD support through special PHY address,
             // PHY_ADDRESS = 0x8000 | (phy_address << 5) | dev_addr
             self.phy_address <<= 5;
             self.phy_address |= u16::from(device_address);
             self.phy_address |= 0x8000;
 
-            let _result = self.op(SIOCSMIIREG, reg_address, reg_value);
+            let result = self.op(SIOCSMIIREG, reg_address, reg_value);
 
             self.phy_address >>= 5;
             self.phy_address &= 0x1f;
+
+            result.map(|_| ())
         }
     }
 
     impl ieee802_3_miim::Miim for &mut IoctlMdio {
-        fn read_raw(&mut self, address: RegisterAddress) -> u16 {
+        type Error = Errno;
+
+        fn read_raw(&mut self, address: RegisterAddress) -> Result<u16, Errno> {
             IoctlMdio::read_raw(self, address)
         }
 
-        fn write_raw(&mut self, address: RegisterAddress, value: u16) {
+        fn write_raw(&mut self, address: RegisterAddress, value: u16) -> Result<(), Errno> {
             IoctlMdio::write_raw(self, address, value)
         }
 
-        fn mmd_read(&mut self, device_address: u5, reg_address: u16) -> u16
+        fn mmd_read(&mut self, device_address: u5, reg_address: u16) -> Result<u16, Errno>
         where
             Self: Sized,
         {
             IoctlMdio::mmd_read(self, device_address, reg_address)
         }
 
-        fn mmd_write(&mut self, device_address: u5, reg_address: u16, reg_value: u16)
+        fn mmd_write(
+            &mut self,
+            device_address: u5,
+            reg_address: u16,
+            reg_value: u16,
+        ) -> Result<(), Errno>
         where
             Self: Sized,
         {
-            IoctlMdio::mmd_write(self, device_address, reg_address, reg_value);
+            IoctlMdio::mmd_write(self, device_address, reg_address, reg_value)
         }
     }
 
     impl ieee802_3_miim::Miim for IoctlMdio {
-        fn read_raw(&mut self, address: RegisterAddress) -> u16 {
+        type Error = Errno;
+
+        fn read_raw(&mut self, address: RegisterAddress) -> Result<u16, Errno> {
             IoctlMdio::read_raw(self, address)
         }
 
-        fn write_raw(&mut self, address: RegisterAddress, value: u16) {
+        fn write_raw(&mut self, address: RegisterAddress, value: u16) -> Result<(), Errno> {
             IoctlMdio::write_raw(self, address, value)
         }
 
-        fn mmd_read(&mut self, device_address: u5, reg_address: u16) -> u16
+        fn mmd_read(&mut self, device_address: u5, reg_address: u16) -> Result<u16, Errno>
         where
             Self: Sized,
         {
             IoctlMdio::mmd_read(self, device_address, reg_address)
         }
 
-        fn mmd_write(&mut self, device_address: u5, reg_address: u16, reg_value: u16)
+        fn mmd_write(
+            &mut self,
+            device_address: u5,
+            reg_address: u16,
+            reg_value: u16,
+        ) -> Result<(), Errno>
         where
             Self: Sized,
         {
-            IoctlMdio::mmd_write(self, device_address, reg_address, reg_value);
+            IoctlMdio::mmd_write(self, device_address, reg_address, reg_value)
         }
     }
 }
@@ -285,7 +306,7 @@ impl std::fmt::Display for FullAdvertisedCaps {
     }
 }
 
-fn main() {
+fn main() -> Result<(), nix::errno::Errno> {
     let mut args = std::env::args().skip(1);
 
     let Some(command) = args.next() else {
@@ -301,17 +322,17 @@ fn main() {
     let mut mdio = IoctlMdio::new(&iface, phy_addr.get() as _);
 
     if command == "link_status" {
-        let state = mdio.get_link_state();
+        let state = mdio.get_link_state()?;
         println!("Link state: {state:?}");
     } else if command == "read" {
         let reg = reg.expect("read requires register");
 
         let value = match reg {
-            MdioLocation::Clause22 { register, .. } => mdio.read_raw(register),
+            MdioLocation::Clause22 { register, .. } => mdio.read_raw(register)?,
             MdioLocation::Clause45 {
                 device_address,
                 register,
-            } => mdio.mmd_read(device_address, register),
+            } => mdio.mmd_read(device_address, register)?,
         };
 
         println!("0x{:04X}", value);
@@ -322,29 +343,29 @@ fn main() {
             .expect("valid value to write");
 
         match reg {
-            MdioLocation::Clause22 { register, .. } => mdio.write_raw(register, value),
+            MdioLocation::Clause22 { register, .. } => mdio.write_raw(register, value)?,
             MdioLocation::Clause45 {
                 device_address,
                 register,
-            } => mdio.mmd_write(device_address, register, value),
+            } => mdio.mmd_write(device_address, register, value)?,
         };
 
         println!("Wrote value");
     } else if command == "print" {
         let fmt_print = if let Some(reg) = reg {
             match reg {
-                MdioLocation::Clause22 { register } => fmt_clause22(&mut mdio, register),
+                MdioLocation::Clause22 { register } => fmt_clause22(&mut mdio, register)?,
                 MdioLocation::Clause45 { .. } => todo!(),
             }
         } else {
-            let link_state = match mdio.get_link_state() {
+            let link_state = match mdio.get_link_state()? {
                 Ok(v) => format!("{v:?}"),
                 Err(e) => format!("{e:?}"),
             };
 
-            let ad: AutonegotiationAdvertisement = mdio.read();
+            let ad: AutonegotiationAdvertisement = mdio.read()?;
             let ad = ad.technology_ability();
-            let lf_ad: LeaderFollowerControl = mdio.read();
+            let lf_ad: LeaderFollowerControl = mdio.read()?;
 
             let ad = FullAdvertisedCaps {
                 _10base_t_hd: ad._10base_t_hd(),
@@ -356,9 +377,9 @@ fn main() {
                 _100base_t4: ad._100base_t4(),
             };
 
-            let lp_abilities: AutonegotiationLinkPartnerAbility = mdio.read();
+            let lp_abilities: AutonegotiationLinkPartnerAbility = mdio.read()?;
             let lp_caps = lp_abilities.technology_ability();
-            let lf_stat: LeaderFollowerStatus = mdio.read();
+            let lf_stat: LeaderFollowerStatus = mdio.read()?;
 
             let lp_ad = FullAdvertisedCaps {
                 _10base_t_hd: lp_caps._10base_t_hd(),
@@ -386,12 +407,17 @@ fn main() {
     } else {
         panic!("Unknown command {command}")
     }
+
+    Ok(())
 }
 
-fn fmt_clause22<M: Miim>(mut m: M, register: RegisterAddress) -> Vec<(&'static str, String)> {
-    match register.get() {
+fn fmt_clause22<M: Miim>(
+    mut m: M,
+    register: RegisterAddress,
+) -> Result<Vec<(&'static str, String)>, M::Error> {
+    let lines = match register.get() {
         0 => {
-            let control: BasicControl = m.read();
+            let control: BasicControl = m.read()?;
             let config = control.get_link_config();
 
             let on_off = |value| {
@@ -413,7 +439,7 @@ fn fmt_clause22<M: Miim>(mut m: M, register: RegisterAddress) -> Vec<(&'static s
             .to_vec()
         }
         1 => {
-            let status = m.status();
+            let status = m.status()?;
 
             let link_status = if status.link_status() {
                 format!("up")
@@ -459,10 +485,10 @@ fn fmt_clause22<M: Miim>(mut m: M, register: RegisterAddress) -> Vec<(&'static s
             .to_vec()
         }
         15 => {
-            let status = m.status();
+            let status = m.status()?;
 
             if status.extended_status() {
-                let extended_status: ExtendedStatus = m.read();
+                let extended_status: ExtendedStatus = m.read()?;
 
                 [
                     (
@@ -488,9 +514,11 @@ fn fmt_clause22<M: Miim>(mut m: M, register: RegisterAddress) -> Vec<(&'static s
             }
         }
         _ => {
-            let value = m.read_raw(register);
+            let value = m.read_raw(register)?;
             println!("Raw value: 0x{value:04X}");
-            return Vec::new();
+            Vec::new()
         }
-    }
+    };
+
+    Ok(lines)
 }
